@@ -154,6 +154,15 @@ class PendingGame(TimeStampedModel):
                 self.title = clean_title(title)
         super().save(*args, **kwargs)
 
+    @property
+    def game_type(self) -> str:
+        settings = (self.definition or {}).get("settings") or {}
+        return str(settings.get("game_type") or "monster_march")
+
+    @property
+    def game_type_label(self) -> str:
+        return GAME_TYPE_LABELS.get(self.game_type, self.game_type.replace("_", " ").title())
+
 
 class SignupApplication(TimeStampedModel):
     """
@@ -217,3 +226,17 @@ class RateLimitBucket(models.Model):
 
     def __str__(self) -> str:
         return f"{self.key}={self.count}"
+
+
+class EmailDailyCounter(models.Model):
+    """UTC-day count of outbound messages that were actually sent."""
+
+    day = models.DateField()
+    sent_count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "email daily counter"
+        verbose_name_plural = "email daily counters"
+
+    def __str__(self) -> str:
+        return f"{self.day}={self.sent_count}"

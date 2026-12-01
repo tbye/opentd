@@ -74,6 +74,7 @@ class ContentSecurityPolicyMiddleware:
         frame_src = ["'none'"]
         if turnstile:
             frame_src = ["https://challenges.cloudflare.com"]
+            connect_src.append("https://challenges.cloudflare.com")
 
         parts = [
             "default-src 'self'",

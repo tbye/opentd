@@ -87,8 +87,8 @@ GAME_TYPE_BLURBS = {
         "Blocked monsters attack obstacles on the shortest route until a way through opens."
     ),
     GAME_TYPE_DEFEND_THE_CASTLE: (
-        "Monsters head for the castle. "
-        "Paint that castle on any cells you want to defend, then hold them off with towers."
+        "Monsters stack up beside the castle and attack it. "
+        "Survive every wave, or the castle is destroyed."
     ),
 }
 
@@ -302,6 +302,9 @@ def default_monster() -> dict[str, Any]:
         "hp": 20,
         "speed": 1.0,
         "reward": 10,
+        # Damage dealt to the castle each swing, and seconds between swings.
+        "castle_damage": 1,
+        "attack_interval": 1.0,
         "description": "Weak and fast.",
     }
 
@@ -553,7 +556,15 @@ def default_game_document(*, title: str = "Untitled game") -> dict[str, Any]:
             # When True, towers may be built on bare ground cells.
             # When False, towers are limited to dedicated tower-pad cells.
             "allow_ground_build": False,
+            # Same rule, named as the restriction. On = pads only.
+            "limit_towers_to_pads": True,
             "starting_lives": 20,
+            # Defend the Castle: hit points of the castle. At 0 the game is lost.
+            "castle_health": 200,
+            # When True, the next round starts on a timer even if monsters remain.
+            # When False, the next round waits until every monster is dead.
+            "rounds_may_overlap": False,
+            "round_duration_seconds": 20,
             "starting_gold": 1000,
             "path_must_reach_exit": True,
             # Seconds before the first wave after Play.
@@ -567,6 +578,8 @@ def default_game_document(*, title: str = "Untitled game") -> dict[str, Any]:
         # Multiple spawns/exits; ids default to "1", "2", … and may be renamed.
         "spawns": [],
         "exits": [],
+        # Towers already built on the map: {tower_id, x, y}.
+        "placed_towers": [],
         "towers": [default_tower()],
         "monsters": monsters,
         "wave_types": [
@@ -639,7 +652,9 @@ def _sample_monsters() -> list[dict[str, Any]]:
             "hp": 16,
             "speed": 1.3,
             "reward": 8,
-            "description": "Sample fast monster.",
+            "castle_damage": 2,
+            "attack_interval": 1.0,
+            "description": "Fast. Nips the castle for 2 damage.",
         },
         {
             "id": "mob_brute",
@@ -647,7 +662,9 @@ def _sample_monsters() -> list[dict[str, Any]]:
             "hp": 48,
             "speed": 0.6,
             "reward": 16,
-            "description": "Sample slow, high-health monster.",
+            "castle_damage": 8,
+            "attack_interval": 1.2,
+            "description": "Slow. Hits the castle for 8 damage.",
         },
     ]
 
@@ -740,10 +757,9 @@ def _castle_cells() -> dict[tuple[int, int], str]:
     _paint(cells, 12, 4, CELL_CASTLE)
     _paint(cells, 13, 4, CELL_CASTLE)
     # Wall column with a two-cell gap in front of the castle.
+    # Towers are placed on open ground (see starter placed_towers), not pads.
     for y in (0, 1, 2, 3, 6, 7, 8, 9):
         _paint(cells, 9, y, CELL_BLOCKED)
-    _paint(cells, 7, 4, CELL_TOWER)
-    _paint(cells, 14, 4, CELL_TOWER)
     return cells
 
 
@@ -811,9 +827,15 @@ def starter_game_document(game_type: str, *, blank: bool = False) -> dict[str, A
             "height": STARTER_HEIGHT,
             "game_type": game_type,
             "chaos_mode": False,
+            # Defend the Castle (and Rush) can build on open ground.
+            # March keeps towers on pads until the limit is turned off.
+            "limit_towers_to_pads": game_type == GAME_TYPE_MONSTER_MARCH,
             "allow_ground_build": game_type != GAME_TYPE_MONSTER_MARCH,
             "starting_lives": 20,
             "starting_gold": 200,
+            "castle_health": 400 if game_type == GAME_TYPE_DEFEND_THE_CASTLE else 200,
+            "rounds_may_overlap": False,
+            "round_duration_seconds": 20,
             "path_must_reach_exit": True,
             "start_delay_seconds": 5,
             "between_waves_delay_seconds": 4,
@@ -825,6 +847,13 @@ def starter_game_document(game_type: str, *, blank: bool = False) -> dict[str, A
     base["towers"] = _sample_towers()
     base["monsters"] = _sample_monsters()
     base["wave_types"] = _sample_waves()
+    if game_type == GAME_TYPE_DEFEND_THE_CASTLE and not blank:
+        base["placed_towers"] = [
+            {"tower_id": "twr_archer", "x": 7, "y": 4},
+            {"tower_id": "twr_splinter", "x": 14, "y": 4},
+        ]
+    else:
+        base["placed_towers"] = []
     return normalize_game_document(base)
 
 
@@ -882,6 +911,8 @@ def normalize_game_document(
         ("height", int),
         ("starting_lives", int),
         ("starting_gold", int),
+        ("castle_health", int),
+        ("round_duration_seconds", int),
         ("start_delay_seconds", int),
         ("between_waves_delay_seconds", int),
     ):
@@ -895,15 +926,37 @@ def normalize_game_document(
     settings["height"] = max(5, min(30, settings["height"]))
     settings["starting_lives"] = max(1, min(999, settings["starting_lives"]))
     settings["starting_gold"] = max(0, min(1_000_000, settings["starting_gold"]))
+    settings["castle_health"] = max(1, min(100_000, int(settings.get("castle_health") or 200)))
+    settings["round_duration_seconds"] = max(
+        1, min(600, int(settings.get("round_duration_seconds") or 20))
+    )
+    if "rounds_may_overlap" in settings_in:
+        settings["rounds_may_overlap"] = bool(settings_in["rounds_may_overlap"])
     settings["start_delay_seconds"] = max(
         0, min(120, settings.get("start_delay_seconds", 15))
     )
     settings["between_waves_delay_seconds"] = max(
         0, min(120, settings.get("between_waves_delay_seconds", 5))
     )
-    settings["allow_ground_build"] = bool(
-        settings_in.get("allow_ground_build", settings["allow_ground_build"])
-    )
+    has_allow = "allow_ground_build" in settings_in
+    has_limit = "limit_towers_to_pads" in settings_in
+    if has_allow:
+        settings["allow_ground_build"] = bool(settings_in["allow_ground_build"])
+    if has_limit and not has_allow:
+        settings["limit_towers_to_pads"] = bool(settings_in["limit_towers_to_pads"])
+        settings["allow_ground_build"] = not settings["limit_towers_to_pads"]
+    elif has_limit and has_allow:
+        allow = bool(settings_in["allow_ground_build"])
+        limit = bool(settings_in["limit_towers_to_pads"])
+        if allow == (not limit):
+            settings["limit_towers_to_pads"] = limit
+            settings["allow_ground_build"] = allow
+        else:
+            # Older callers flip allow_ground_build and leave the new flag stale.
+            settings["allow_ground_build"] = allow
+            settings["limit_towers_to_pads"] = not allow
+    else:
+        settings["limit_towers_to_pads"] = not settings["allow_ground_build"]
     settings["path_must_reach_exit"] = bool(
         settings_in.get("path_must_reach_exit", settings["path_must_reach_exit"])
     )
@@ -946,6 +999,13 @@ def normalize_game_document(
         raw.get("spawns"),
         raw.get("exits"),
     )
+    placed_towers = _normalize_placed_towers(
+        raw.get("placed_towers"),
+        towers=towers,
+        grid=grid,
+        width=width,
+        height=height,
+    )
     # Portal lists cannot exceed grid area (one portal per cell max).
     if len(spawns) > grid_cells:
         spawns = spawns[:grid_cells]
@@ -959,6 +1019,7 @@ def normalize_game_document(
         "grid": grid,
         "spawns": spawns,
         "exits": exits,
+        "placed_towers": placed_towers,
         "towers": towers,
         "monsters": monsters,
         "wave_types": wave_types,
@@ -1092,6 +1153,41 @@ def _sync_portals(
     return spawns, exits
 
 
+def _normalize_placed_towers(
+    raw: Any,
+    *,
+    towers: list[dict[str, Any]],
+    grid: list[list[str]],
+    width: int,
+    height: int,
+) -> list[dict[str, Any]]:
+    """Towers already built on the map. Invalid cells and unknown types are dropped."""
+    known = {str(t.get("id")) for t in towers}
+    blocked = {CELL_SPAWN, CELL_EXIT, CELL_CASTLE, CELL_BLOCKED}
+    seen: set[tuple[int, int]] = set()
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        tower_id = str(item.get("tower_id") or item.get("id") or "").strip()
+        if tower_id not in known:
+            continue
+        try:
+            x = int(item.get("x"))
+            y = int(item.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if x < 0 or y < 0 or x >= width or y >= height or (x, y) in seen:
+            continue
+        if grid[y][x] in blocked:
+            continue
+        seen.add((x, y))
+        out.append({"tower_id": tower_id, "x": x, "y": y})
+    return out
+
+
 def _count_cells(grid: Any, kind: str) -> int:
     if not isinstance(grid, list):
         return 0
@@ -1163,5 +1259,11 @@ def _normalize_entity_list(
                 base["speed"] = float(item.get("speed", base["speed"]))
             except (TypeError, ValueError):
                 pass
+            base["castle_damage"] = _clamp_int(
+                item.get("castle_damage"), base["castle_damage"], 0, 10_000
+            )
+            base["attack_interval"] = _clamp_float(
+                item.get("attack_interval"), base["attack_interval"], 0.2, 30.0
+            )
             out.append(base)
     return out

@@ -8,8 +8,9 @@
     <div>
       <h1 class="text-2xl font-bold tracking-tight">Your games</h1>
       <p class="text-sm opacity-60 mt-1">
-        {{ game_count }} / {{ limits.max_games }} games ·
-        <a href="{% url 'docs:index' %}" class="link link-hover">Docs</a>
+        {{ game_count }} / {{ limits.max_games }} saved
+        {% if draft_count %}· {{ draft_count }} in progress{% endif %}
+        · <a href="{% url 'docs:index' %}" class="link link-hover">Docs</a>
       </p>
     </div>
     <div class="flex flex-wrap gap-2">
@@ -37,36 +38,72 @@
     </div>
   </div>
 
-  {% if games %}
+  {% if items %}
     <ul class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-      {% for game in games %}
+      {% for item in items %}
+        {% with entry=item.obj %}
         <li class="card bg-base-100 border border-base-300 shadow-sm">
           <div class="card-body gap-2">
             <div class="flex items-start justify-between gap-2">
-              <h3 class="card-title text-base leading-snug">{{ game.title }}</h3>
-              <span class="badge badge-ghost badge-sm shrink-0">{{ game.game_type_label }}</span>
+              <h3 class="card-title text-base leading-snug">{{ entry.title }}</h3>
+              <span class="badge badge-ghost badge-sm shrink-0">{{ entry.game_type_label }}</span>
             </div>
             <p class="text-xs opacity-60">
-              Updated {{ game.updated_at|timesince }} ago
-              {% if game.is_public %}· <span class="text-success">Public</span>{% else %}· Private{% endif %}
-              {% if game.allow_download %}· Download on{% endif %}
+              Updated {{ entry.updated_at|timesince }} ago
+              {% if item.kind == "draft" %}
+                · <span class="text-warning">Draft</span>
+              {% else %}
+                {% if entry.is_public %}· <span class="text-success">Public</span>{% else %}· Private{% endif %}
+                {% if entry.allow_download %}· Download on{% endif %}
+              {% endif %}
             </p>
             <div class="card-actions justify-end mt-2 flex-wrap">
-              <a href="{% url 'editor' %}?game={{ game.pk }}" class="btn btn-sm btn-primary">Edit</a>
-              <a href="{% url 'play_game' game.share_code %}" class="btn btn-sm btn-success">Play</a>
-              {% if game.is_public %}
-                <button type="button" class="btn btn-sm btn-ghost"
-                        data-copy="{% if request.is_secure %}https{% else %}http{% endif %}://{{ request.get_host }}{% url 'play_game' game.share_code %}"
-                        onclick="navigator.clipboard.writeText(this.dataset.copy); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy link',1200)">
-                  Copy link
-                </button>
+              {% if item.kind == "draft" %}
+                <a href="{% url 'editor' %}?draft={{ entry.pk }}" class="btn btn-sm btn-primary">Edit</a>
+              {% else %}
+                <a href="{% url 'editor' %}?game={{ entry.pk }}" class="btn btn-sm btn-primary">Edit</a>
+                <a href="{% url 'play_game' entry.share_code %}" class="btn btn-sm btn-success">Play</a>
+                {% if entry.is_public %}
+                  <button type="button" class="btn btn-sm btn-ghost"
+                          data-copy="{% if request.is_secure %}https{% else %}http{% endif %}://{{ request.get_host }}{% url 'play_game' entry.share_code %}"
+                          onclick="navigator.clipboard.writeText(this.dataset.copy); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy link',1200)">
+                    Copy link
+                  </button>
+                {% endif %}
+                <a href="{% url 'export_game' entry.share_code %}" class="btn btn-sm btn-outline">Export JSON</a>
               {% endif %}
-              {% if game.allow_download or True %}
-                <a href="{% url 'export_game' game.share_code %}" class="btn btn-sm btn-outline">Export JSON</a>
-              {% endif %}
+              <button type="button" class="btn btn-sm btn-error btn-outline"
+                      onclick="document.getElementById('delete-{{ item.kind }}-{{ entry.pk }}').showModal()">
+                Delete
+              </button>
             </div>
           </div>
+          <dialog id="delete-{{ item.kind }}-{{ entry.pk }}" class="modal">
+            <div class="modal-box">
+              <h3 class="font-bold text-lg">Delete “{{ entry.title }}”?</h3>
+              <p class="py-3 text-sm opacity-80">
+                {% if item.kind == "draft" %}
+                  This draft will be removed. You cannot get it back.
+                {% else %}
+                  This game will be removed, including its play link. You cannot get it back.
+                {% endif %}
+              </p>
+              <div class="modal-action">
+                <form method="dialog">
+                  <button type="submit" class="btn btn-ghost">Cancel</button>
+                </form>
+                <form method="post" action="{% if item.kind == 'draft' %}{% url 'draft_delete' entry.pk %}{% else %}{% url 'game_delete' entry.pk %}{% endif %}">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-error">Delete</button>
+                </form>
+              </div>
+            </div>
+            <form method="dialog" class="modal-backdrop">
+              <button type="submit" aria-label="Close">close</button>
+            </form>
+          </dialog>
         </li>
+        {% endwith %}
       {% endfor %}
     </ul>
   {% else %}

@@ -9,3 +9,6 @@ class CoreConfig(AppConfig):
     def ready(self) -> None:
         # Register allauth signal handlers.
         from . import signals  # noqa: F401
+        from .turnstile import warn_if_unconfigured
+
+        warn_if_unconfigured()

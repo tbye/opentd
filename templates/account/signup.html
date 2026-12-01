@@ -3,12 +3,6 @@
 
 {% block page_title %}Sign up — {{ site_name }}{% endblock %}
 
-{% block extra_head %}
-  {% if turnstile_enabled and turnstile_site_key %}
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
-  {% endif %}
-{% endblock %}
-
 {% block content %}
 <div class="max-w-md mx-auto px-4 py-12">
   <div class="card bg-base-100 border border-base-300 shadow-sm">
@@ -27,6 +21,7 @@
         {% if redirect_field_value %}
           <input type="hidden" name="{{ redirect_field_name }}" value="{{ redirect_field_value }}">
         {% endif %}
+        {% include "includes/antispam_fields.html" %}
 
         {% if form.non_field_errors %}
           <div class="alert alert-error text-sm">
@@ -79,9 +74,7 @@
           {% endfor %}
         </label>
 
-        {% if turnstile_enabled and turnstile_site_key %}
-          <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}" data-theme="light"></div>
-        {% endif %}
+        {% include "includes/turnstile_widget.html" with turnstile_action="signup" %}
 
         <div class="card-actions justify-end mt-2">
           <button type="submit" class="btn btn-primary">{% trans "Request beta access" %}</button>

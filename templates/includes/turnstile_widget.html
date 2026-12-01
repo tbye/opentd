@@ -1,0 +1,15 @@
+{% comment %}
+Turnstile widget. Render after the visible fields and immediately before submit.
+{% endcomment %}
+{% if turnstile_site_key and turnstile_action %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  <div
+    class="cf-turnstile"
+    data-sitekey="{{ turnstile_site_key }}"
+    data-action="{{ turnstile_action }}"
+  ></div>
+  <noscript>
+    <p class="text-error text-sm">Turn on JavaScript to finish this form.</p>
+  </noscript>
+  <p class="text-xs opacity-60">The signup, password reset, and add-email forms use Cloudflare Turnstile to check that a person submitted the form. This is not advertising.</p>
+{% endif %}

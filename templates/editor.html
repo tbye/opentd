@@ -455,6 +455,21 @@
     background: #81c784;
     width: 100%;
   }
+  .playtest-castle-hp {
+    position: absolute;
+    height: 5px;
+    margin-top: -7px;
+    background: #333;
+    border-radius: 2px;
+    overflow: hidden;
+    z-index: 7;
+    pointer-events: none;
+  }
+  .playtest-castle-hp > i {
+    display: block;
+    height: 100%;
+    background: #ce93d8;
+  }
   .playtest-shot {
     position: absolute;
     width: 6px;
@@ -657,6 +672,11 @@
   .editor-cell[data-kind="spawn"]   { background: #ff9800; }
   .editor-cell[data-kind="exit"]    { background: #e53935; }
   .editor-cell[data-kind="castle"]  { background: #6a1b9a; }
+  .editor-cell.has-placed-tower {
+    box-shadow: inset 0 0 0 3px #1b5e20;
+    color: #fff;
+    font-weight: 800;
+  }
   .editor-cell.is-selected-portal {
     outline: 2px solid #fff;
     outline-offset: -2px;
@@ -926,11 +946,11 @@
             <input id="set-height" type="number" min="5" max="30" class="input input-sm input-bordered" value="{{ game_document.settings.height }}">
           </label>
           <label class="label cursor-pointer justify-start gap-3 py-1">
-            <input id="set-ground-build" type="checkbox" class="toggle toggle-sm toggle-primary"
-                   {% if game_document.settings.allow_ground_build %}checked{% endif %}>
+            <input id="set-limit-pads" type="checkbox" class="toggle toggle-sm toggle-primary"
+                   {% if game_document.settings.limit_towers_to_pads %}checked{% endif %}>
             <span class="label-text text-sm leading-snug">
-              Allow building on bare ground
-              <span class="block text-[11px] opacity-50">Off = towers only on tower pads</span>
+              Limit towers to tower pads
+              <span class="block text-[11px] opacity-50">Off = towers can be built on open ground</span>
             </span>
           </label>
           <label class="form-control w-full">
@@ -940,6 +960,28 @@
           <label class="form-control w-full">
             <span class="label-text text-xs">Starting gold</span>
             <input id="set-gold" type="number" min="0" max="1000000" class="input input-sm input-bordered" value="{{ game_document.settings.starting_gold }}">
+          </label>
+          <div id="castle-health-wrap" class="{% if game_document.settings.game_type != 'defend_the_castle' %}hidden{% endif %}">
+            <label class="form-control w-full">
+              <span class="label-text text-xs">Castle health</span>
+              <input id="set-castle-health" type="number" min="1" max="100000" class="input input-sm input-bordered" value="{{ game_document.settings.castle_health|default:200 }}">
+              <span class="label-text-alt text-[11px] opacity-50">Monsters attack the castle. At 0 health the game is lost.</span>
+            </label>
+          </div>
+          <label class="label cursor-pointer justify-start gap-3 py-1 items-start" id="rounds-overlap-label">
+            <input id="set-rounds-overlap" type="checkbox" class="toggle toggle-sm toggle-primary mt-0.5"
+                   {% if game_document.settings.rounds_may_overlap %}checked{% endif %}>
+            <span class="label-text text-sm leading-snug">
+              Next round can start early
+              <span class="block text-[11px] opacity-50">Off = wait until every monster from this round is dead</span>
+            </span>
+          </label>
+          <label class="form-control w-full {% if not game_document.settings.rounds_may_overlap %}opacity-50{% endif %}" id="round-duration-label">
+            <span class="label-text text-xs">Round length (seconds)</span>
+            <input id="set-round-duration" type="number" min="1" max="600" class="input input-sm input-bordered"
+                   value="{{ game_document.settings.round_duration_seconds|default:20 }}"
+                   {% if not game_document.settings.rounds_may_overlap %}disabled{% endif %}>
+            <span class="label-text-alt text-[11px] opacity-50">Used when the next round can start before the field is clear.</span>
           </label>
           {% if owned_game %}
           <div class="rounded-md border border-base-300 p-2 space-y-2 bg-base-100">
@@ -1191,7 +1233,7 @@
         <button type="button" class="btn btn-sm btn-ghost join-item playtest-speed" data-speed="2">2×</button>
         <button type="button" class="btn btn-sm btn-ghost join-item playtest-speed" data-speed="4">4×</button>
       </div>
-      <span class="playtest-bar__stat" title="Lives remaining">❤ <strong id="pt-lives">—</strong></span>
+      <span class="playtest-bar__stat" id="pt-lives-stat" title="Lives remaining"><span id="pt-lives-icon">❤</span> <strong id="pt-lives">—</strong></span>
       <span class="playtest-bar__stat" title="Gold">🪙 <strong id="pt-gold">—</strong></span>
       <span class="playtest-bar__stat" title="Wave number">Wave <strong id="pt-wave-num">0</strong></span>
       <span class="playtest-bar__stat" title="Monsters alive">Mobs <strong id="pt-mobs">0</strong></span>

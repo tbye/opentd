@@ -108,7 +108,11 @@
     const towers = doc.towers || [];
     const monsters = doc.monsters || [];
     const gt = settings.game_type || "monster_march";
-    const allowGround = !!settings.allow_ground_build;
+    const limitPads =
+      typeof settings.limit_towers_to_pads === "boolean"
+        ? settings.limit_towers_to_pads
+        : !settings.allow_ground_build;
+    const allowGround = !limitPads;
     const gold = settings.starting_gold | 0;
     const lives = settings.starting_lives | 0;
 
@@ -179,7 +183,7 @@
         severity: "error",
         code: "cannot_place_towers",
         message:
-          "Players cannot place towers: there are no tower pads and “Allow building on bare ground” is off. Loss is the only outcome.",
+          "Players cannot place towers: “Limit towers to tower pads” is on and the map has no tower pads.",
       });
     }
 

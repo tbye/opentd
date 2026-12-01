@@ -80,7 +80,18 @@
   }
 
   function updateHud() {
-    if (els.lives) els.lives.textContent = String(state.lives);
+    const castleMode = isCastleMode(state.doc);
+    if (els.lives) {
+      els.lives.textContent = String(
+        castleMode ? Math.max(0, state.castleHp | 0) : state.lives
+      );
+    }
+    const livesStat = document.getElementById("pt-lives-stat");
+    const livesIcon = document.getElementById("pt-lives-icon");
+    if (livesStat) {
+      livesStat.title = castleMode ? "Castle health" : "Lives remaining";
+    }
+    if (livesIcon) livesIcon.textContent = castleMode ? "🏰" : "❤";
     if (els.gold) els.gold.textContent = String(state.gold);
     if (els.waveNum) els.waveNum.textContent = String(state.wave);
     if (els.mobs) els.mobs.textContent = String(state.monsters.length);
@@ -88,13 +99,19 @@
     let timerDisplay = "—";
     if (state.phase === "start_countdown" || state.phase === "between_waves") {
       timerDisplay = formatTimer(state.countdown);
+    } else if (
+      roundsOverlap(state.doc) &&
+      state.phase === "wave_active" &&
+      state.roundTimeLeft > 0
+    ) {
+      timerDisplay = formatTimer(state.roundTimeLeft);
     } else if (state.phase === "wave_active") {
       timerDisplay = "—";
     }
 
     const values = {
       score: state.score | 0,
-      lives: state.lives,
+      lives: castleMode ? Math.max(0, state.castleHp | 0) : state.lives,
       gold: state.gold,
       wave: state.wave,
       timer: timerDisplay,
@@ -430,6 +447,60 @@
     return goals;
   }
 
+  function isCastleMode(doc) {
+    return !!doc && !!doc.settings && doc.settings.game_type === "defend_the_castle";
+  }
+
+  function roundsOverlap(doc) {
+    return !!(doc && doc.settings && doc.settings.rounds_may_overlap);
+  }
+
+  function roundDuration(doc) {
+    const n = doc && doc.settings && Number(doc.settings.round_duration_seconds);
+    if (Number.isFinite(n) && n >= 1) return Math.min(600, n);
+    return 20;
+  }
+
+  function survived(doc) {
+    if (isCastleMode(doc)) return (state.castleHp || 0) > 0;
+    return state.lives > 0;
+  }
+
+  function adjacentToCastle(x, y) {
+    const grid = state.simGrid;
+    if (!grid) return false;
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (let i = 0; i < dirs.length; i++) {
+      const nx = x + dirs[i][0];
+      const ny = y + dirs[i][1];
+      if (grid[ny] && grid[ny][nx] === "castle") return true;
+    }
+    return false;
+  }
+
+  function siegeCastle(m, dt) {
+    m.besieging = true;
+    const interval = Math.max(0.2, Number(m.def && m.def.attack_interval) || 1);
+    const dmg = Math.max(0, Number(m.def && m.def.castle_damage) || 1);
+    const speedMul = m._speedMul != null ? m._speedMul : 1;
+    m.castleTimer = (m.castleTimer || 0) + dt * Math.max(0.05, speedMul);
+    while (m.castleTimer >= interval) {
+      m.castleTimer -= interval;
+      state.castleHp = (state.castleHp || 0) - dmg;
+      if (state.castleHp <= 0) {
+        state.castleHp = 0;
+        state.lossReason = "castle";
+        endGame(false);
+        return;
+      }
+    }
+  }
+
   function goalsForSpawn(spawn, doc, grid) {
     const gt = (doc.settings && doc.settings.game_type) || "monster_march";
     if (gt === "defend_the_castle") return castleCells(grid || doc.grid);
@@ -524,6 +595,10 @@
     state.paused = false;
     state.status = "running";
     state.lives = doc.settings.starting_lives | 0 || 20;
+    state.castleMax = Math.max(1, (doc.settings.castle_health | 0) || 200);
+    state.castleHp = state.castleMax;
+    state.lossReason = null;
+    state.roundTimeLeft = 0;
     state.gold = doc.settings.starting_gold | 0 || 1000;
     state.score = 0;
     state.wave = 0;
@@ -533,6 +608,7 @@
     state.towers = [];
     state.shots = [];
     state.simGrid = cloneGrid(doc.grid);
+    seedPlacedTowers();
     state.wallHp = new Map();
     state.playerWalls = new Map(); // "x,y" → gold paid (for refund on remove)
     state.spawnQueue = [];
@@ -574,6 +650,38 @@
       state.lastTs = performance.now();
       state.raf = requestAnimationFrame(tick);
     }
+  }
+
+  function padsOnly(doc) {
+    const settings = (doc && doc.settings) || {};
+    if (typeof settings.limit_towers_to_pads === "boolean") {
+      return settings.limit_towers_to_pads;
+    }
+    return !settings.allow_ground_build;
+  }
+
+  function seedPlacedTowers() {
+    const list = (state.doc && state.doc.placed_towers) || [];
+    list.forEach((placed) => {
+      const def = (state.doc.towers || []).find((t) => t.id === placed.tower_id);
+      if (!def) return;
+      const x = placed.x | 0;
+      const y = placed.y | 0;
+      if (!inBounds(state.simGrid, x, y)) return;
+      if (state.towers.some((t) => t.x === x && t.y === y)) return;
+      const maxHp = towerMaxHpFromDef(def);
+      state.towers.push({
+        x: x,
+        y: y,
+        def: def,
+        rootId: def.id,
+        spent: def.cost | 0,
+        maxHp: maxHp,
+        hp: maxHp,
+        cooldown: 0,
+        burstQueue: [],
+      });
+    });
   }
 
   function playStartMessage() {
@@ -739,7 +847,15 @@
     if (!doc) return;
     if (!state.maxRound) state.maxRound = computeMaxRound(doc);
     if (state.wave >= state.maxRound) {
-      endGame(true);
+      if (
+        roundsOverlap(doc) &&
+        (state.monsters.length || (state.spawnQueue && state.spawnQueue.length))
+      ) {
+        state.phase = "final_clear";
+        state.roundTimeLeft = 0;
+        return;
+      }
+      endGame(survived(doc));
       return;
     }
     state.phase = "wave_active";
@@ -753,7 +869,7 @@
     // No schedule match past the designed end — treat as victory path.
     if (!waveType) {
       if (state.wave >= state.maxRound) {
-        endGame(true);
+        endGame(survived(doc));
         return;
       }
       waveType = (doc.wave_types && doc.wave_types[0]) || null;
@@ -766,7 +882,13 @@
       appearance = state.waveAppearances[waveType.id];
     }
 
-    state.spawnQueue = [];
+    const overlap = roundsOverlap(doc);
+    const keepQueue = overlap && state.spawnQueue && state.spawnQueue.length > 0;
+    if (!keepQueue) {
+      state.spawnQueue = [];
+      state.spawnTimer = 0;
+    }
+    const delayOrigin = keepQueue ? state.spawnTimer : 0;
     let delay = 0;
     const groupSummary = [];
 
@@ -788,7 +910,7 @@
             state.spawnQueue.push({
               spawn,
               def: scaled,
-              delay: delay,
+              delay: delayOrigin + delay,
             });
             delay += 0.35;
           }
@@ -805,13 +927,15 @@
           state.spawnQueue.push({
             spawn,
             def: mobDef || { name: "Mob", hp: 20, speed: 1, reward: 10 },
-            delay: i * 0.45,
+            delay: delayOrigin + i * 0.45,
           });
         }
       });
     }
 
-    state.spawnTimer = 0;
+    if (!keepQueue) state.spawnTimer = 0;
+    state.spawnQueue.sort((a, b) => a.delay - b.delay);
+    if (overlap) state.roundTimeLeft = roundDuration(doc);
     updateHud();
     const typeName = (waveType && waveType.name) || "Wave";
     setMsg(
@@ -823,7 +947,8 @@
         appearance +
         "): " +
         groupSummary.join(", ") +
-        " per spawn"
+        " per spawn" +
+        (overlap ? " · round " + roundDuration(doc) + "s" : "")
     );
   }
 
@@ -846,12 +971,8 @@
   function beginBetweenWaves() {
     // Wave is over — remove lingering projectile visuals immediately.
     clearProjectiles();
-    if (state.wave >= (state.maxRound || 0) && state.lives > 0) {
-      endGame(true);
-      return;
-    }
     if (state.wave >= (state.maxRound || 0)) {
-      endGame(false);
+      endGame(survived(state.doc));
       return;
     }
     const delay = Math.max(
@@ -909,24 +1030,35 @@
     const sub = modal.querySelector("#pt-end-sub");
     if (won) {
       title.textContent = "Congrats, You win!";
-      sub.textContent =
-        "You cleared all " +
-        (state.maxRound || state.wave) +
-        " rounds with " +
-        state.lives +
-        " life" +
-        (state.lives === 1 ? "" : "s") +
-        " left.";
+      sub.textContent = isCastleMode(state.doc)
+        ? "You survived all " +
+          (state.maxRound || state.wave) +
+          " rounds. Castle health: " +
+          Math.max(0, state.castleHp | 0) +
+          "."
+        : "You cleared all " +
+          (state.maxRound || state.wave) +
+          " rounds with " +
+          state.lives +
+          " life" +
+          (state.lives === 1 ? "" : "s") +
+          " left.";
       modal.classList.remove("is-loss");
       modal.classList.add("is-win");
     } else {
       title.textContent = "You lost.";
       sub.textContent =
-        "Lives depleted on round " +
-        (state.wave || 1) +
-        " of " +
-        (state.maxRound || "?") +
-        ".";
+        state.lossReason === "castle"
+          ? "The castle was destroyed on round " +
+            (state.wave || 1) +
+            " of " +
+            (state.maxRound || "?") +
+            "."
+          : "Lives depleted on round " +
+            (state.wave || 1) +
+            " of " +
+            (state.maxRound || "?") +
+            ".";
       modal.classList.remove("is-win");
       modal.classList.add("is-loss");
     }
@@ -950,7 +1082,11 @@
     if (els.pause) els.pause.disabled = true;
     if (els.waveBtn) els.waveBtn.disabled = true;
     setMsg(
-      won ? "Victory — all rounds cleared!" : "Defeat — no lives left.",
+      won
+        ? "Victory — every wave survived!"
+        : state.lossReason === "castle"
+          ? "Defeat — the castle was destroyed."
+          : "Defeat — no lives left.",
       won ? "ok" : "error"
     );
     showEndModal(won);
@@ -967,7 +1103,13 @@
   function spawnOne(entry) {
     const pathInfo = resolvePath(entry.spawn);
     if (!pathInfo || !pathInfo.cells || pathInfo.cells.length < 1) {
-      setMsg("No path from spawn “" + entry.spawn.id + "” to an exit.", "error");
+      setMsg(
+        "No path from spawn “" +
+          entry.spawn.id +
+          "” to " +
+          (isCastleMode(state.doc) ? "the castle." : "an exit."),
+        "error"
+      );
       return;
     }
     const cells = pathInfo.cells;
@@ -1107,6 +1249,7 @@
     }
 
     // spawn queue within an active wave
+    const overlap = roundsOverlap(state.doc);
     if (state.spawnQueue.length) {
       state.spawnTimer += dt;
       while (state.spawnQueue.length && state.spawnQueue[0].delay <= state.spawnTimer) {
@@ -1114,12 +1257,37 @@
         spawnOne(entry);
       }
     } else if (
+      !overlap &&
       state.monsters.length === 0 &&
       state.status === "running" &&
       state.wave > 0 &&
       state.phase === "wave_active"
     ) {
       beginBetweenWaves();
+    }
+
+    if (overlap && state.status === "running" && state.phase === "wave_active") {
+      state.roundTimeLeft = (state.roundTimeLeft || 0) - dt;
+      if (state.roundTimeLeft <= 0) {
+        state.roundTimeLeft = 0;
+        if (state.wave < (state.maxRound || 0)) {
+          queueWave();
+        } else {
+          state.phase = "final_clear";
+        }
+      }
+    }
+    if (
+      overlap &&
+      state.status === "running" &&
+      state.monsters.length === 0 &&
+      state.spawnQueue.length === 0 &&
+      state.wave >= (state.maxRound || 0) &&
+      state.phase !== "start_countdown" &&
+      state.phase !== "between_waves"
+    ) {
+      endGame(survived(state.doc));
+      return;
     }
 
     // monsters
@@ -1174,10 +1342,23 @@
       const cx = Math.floor(m.x);
       const cy = Math.floor(m.y);
       const gt = (state.doc.settings && state.doc.settings.game_type) || "monster_march";
+
+      const stepNext =
+        m.cells && m.cells[Math.min((m.idx | 0) + 1, m.cells.length - 1)];
+      const nextIsCastle =
+        stepNext &&
+        m.idx < m.cells.length - 1 &&
+        state.simGrid[stepNext.y] &&
+        state.simGrid[stepNext.y][stepNext.x] === "castle";
+      if (gt === "defend_the_castle" && (adjacentToCastle(cx, cy) || nextIsCastle)) {
+        siegeCastle(m, dt);
+        if (state.status !== "running") return;
+        continue;
+      }
       const chaos = !!(state.doc.settings && state.doc.settings.chaos_mode);
       const rush = isRushLike(gt);
 
-      if (goals.includes(key(cx, cy)) && m.idx >= m.cells.length - 1) {
+      if (gt !== "defend_the_castle" && goals.includes(key(cx, cy)) && m.idx >= m.cells.length - 1) {
         state.lives -= 1;
         state.monsters.splice(i, 1);
         if (state.lives <= 0) {
@@ -1404,6 +1585,21 @@
     const shotSize = Math.max(3, Math.round(m.cs * 0.12));
 
     const parts = [];
+    if (isCastleMode(state.doc) && state.castleMax) {
+      const cells = castleCells(state.simGrid);
+      if (cells.length) {
+        const c = cells[0];
+        const origin = cellOriginPx(c.x, c.y, m);
+        const pct = Math.max(
+          0,
+          Math.min(100, ((state.castleHp || 0) / state.castleMax) * 100)
+        );
+        parts.push(
+          `<div class="playtest-castle-hp" style="left:${origin.left}px;top:${origin.top}px;width:${towerW}px" title="Castle ${Math.max(0, state.castleHp | 0)}/${state.castleMax}">` +
+            `<i style="width:${pct}%"></i></div>`
+        );
+      }
+    }
     state.towers.forEach((t) => {
       ensureTowerHp(t);
       const origin = cellOriginPx(t.x, t.y, m);
@@ -1514,11 +1710,17 @@
 
   function placementOptionsForCell(x, y) {
     const kind = state.simGrid[y][x];
-    const allowGround = !!state.doc.settings.allow_ground_build;
+    const allowGround = !padsOnly(state.doc);
     const occupied = state.towers.some((t) => t.x === x && t.y === y);
     const options = [];
 
-    if (occupied || kind === "spawn" || kind === "exit" || kind === "blocked") {
+    if (
+      occupied ||
+      kind === "spawn" ||
+      kind === "exit" ||
+      kind === "castle" ||
+      kind === "blocked"
+    ) {
       return options;
     }
 
@@ -1953,10 +2155,9 @@
         setMsg("Cannot place on spawn or exit.", "error");
       } else {
         setMsg(
-          "Not a buildable cell. Use a tower pad" +
-            (state.doc.settings.allow_ground_build
-              ? " or enable ground-build for open ground."
-              : " (or turn on “Allow building on bare ground”)."),
+          padsOnly(state.doc)
+            ? "Not a buildable cell. Towers are limited to tower pads."
+            : "Not a buildable cell.",
           "error"
         );
       }

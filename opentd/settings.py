@@ -302,7 +302,15 @@ else:
 ACCOUNT_ADAPTER = "core.adapters.AccountAdapter"
 ACCOUNT_FORMS = {
     "signup": "core.forms.ClosedBetaSignupForm",
-    "reset_password": "core.forms.RateLimitedResetPasswordForm",
+    "reset_password": "core.forms.PublicResetPasswordForm",
+    "add_email": "core.forms.PublicAddEmailForm",
+}
+# Public forms use core.antispam, which answers a denial with the success
+# page. Empty rates turn off allauth's HTTP 429 limiter for those posts
+# so the two checks do not stack. Other allauth actions keep their defaults.
+ACCOUNT_RATE_LIMITS = {
+    "signup": "",
+    "reset_password": "",
 }
 
 
@@ -314,6 +322,43 @@ ACCOUNT_FORMS = {
 # ---------------------------------------------------------------------------
 TURNSTILE_SITE_KEY = os.environ.get("TURNSTILE_SITE_KEY", "").strip()
 TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "").strip()
+
+# stage, prod, or production fails closed when a Turnstile key is missing.
+# The container marker /data/django-apps/opentd does the same.
+TBYE_DEPLOY_ENV = os.environ.get("TBYE_DEPLOY_ENV", "").strip().lower()
+
+
+def _env_setting(name: str, default):
+    """Env override kept as text so a bad value can fail closed in code."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip()
+
+
+# Trusted reverse proxies. Empty means REMOTE_ADDR is the client.
+# Behind Caddy or Coolify, set this to that proxy's address.
+ANTISPAM_TRUSTED_PROXIES = [
+    item.strip()
+    for item in os.environ.get("ANTISPAM_TRUSTED_PROXIES", "").split(",")
+    if item.strip()
+]
+ANTISPAM_SIGNUP_IP_LIMIT = _env_setting("ANTISPAM_SIGNUP_IP_LIMIT", 5)
+ANTISPAM_SIGNUP_EMAIL_LIMIT = _env_setting("ANTISPAM_SIGNUP_EMAIL_LIMIT", 5)
+ANTISPAM_RESEND_IP_LIMIT = _env_setting("ANTISPAM_RESEND_IP_LIMIT", 10)
+ANTISPAM_RESEND_EMAIL_LIMIT = _env_setting("ANTISPAM_RESEND_EMAIL_LIMIT", 3)
+ANTISPAM_RESEND_COOLDOWN_SECONDS = _env_setting("ANTISPAM_RESEND_COOLDOWN_SECONDS", 300)
+ANTISPAM_IP_LIMIT = _env_setting("ANTISPAM_IP_LIMIT", 10)
+ANTISPAM_EMAIL_LIMIT = _env_setting("ANTISPAM_EMAIL_LIMIT", 5)
+ANTISPAM_IP_WINDOW_SECONDS = _env_setting("ANTISPAM_IP_WINDOW_SECONDS", 3600)
+ANTISPAM_EMAIL_WINDOW_SECONDS = _env_setting("ANTISPAM_EMAIL_WINDOW_SECONDS", 3600)
+ANTISPAM_MIN_SUBMIT_SECONDS = _env_setting("ANTISPAM_MIN_SUBMIT_SECONDS", 3)
+ANTISPAM_MAX_AGE_SECONDS = _env_setting("ANTISPAM_MAX_AGE_SECONDS", 7200)
+ANTISPAM_CLOCK_SKEW_SECONDS = _env_setting("ANTISPAM_CLOCK_SKEW_SECONDS", 5)
+
+# Backstop for mail that gets past the form checks. Resend's free tier is
+# 100 messages a day. A bad value fails closed in core.email_limit.
+EMAIL_DAILY_SEND_LIMIT = _env_setting("EMAIL_DAILY_SEND_LIMIT", 100)
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""django-allauth adapter: closed-beta signup + optional Turnstile."""
+"""django-allauth adapter: closed-beta signup and the daily mail cap."""
 
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ import logging
 import re
 
 from allauth.account.adapter import DefaultAccountAdapter
+from allauth.core import context as allauth_context
+from django.contrib.sites.shortcuts import get_current_site
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
+from .email_limit import release_daily_send, reserve_daily_send
 from .models import SignupApplication
-from .ratelimit import RATE_PASSWORD_RESET, RATE_SIGNUP, check_and_hit, client_ip
-from .turnstile import turnstile_enabled, verify_turnstile
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,31 @@ class AccountAdapter(DefaultAccountAdapter):
         if "@" in username:
             raise ValidationError("Username cannot look like an email address.")
         return super().clean_username(username, shallow=shallow)
+
+    def send_mail(self, template_prefix, email, context):
+        """Send one message unless today's cap is already spent.
+
+        The reservation is returned when the send fails.
+        """
+        request = allauth_context.request
+        ctx = {
+            "request": request,
+            "email": email,
+            "current_site": get_current_site(request),
+        }
+        ctx.update(context)
+        message = self.render_mail(template_prefix, email, ctx)
+        if not reserve_daily_send():
+            logger.warning("Daily email cap reached; not sending %s", template_prefix)
+            return
+        try:
+            sent = message.send(fail_silently=False)
+        except Exception:
+            release_daily_send()
+            logger.exception("Failed to send email template %s", template_prefix)
+            raise
+        if not sent:
+            release_daily_send()
 
     def send_confirmation_mail(self, request, emailconfirmation, signup):
         """Only send verification mail after closed-beta approval."""
@@ -89,26 +115,3 @@ class AccountAdapter(DefaultAccountAdapter):
 
     def validate_unique_email(self, email):
         return super().validate_unique_email(email)
-
-
-def validate_signup_request(request) -> None:
-    """Rate limit + Turnstile checks for signup POST (called from form/view)."""
-    allowed, retry = check_and_hit(request, RATE_SIGNUP)
-    if not allowed:
-        raise ValidationError(
-            f"Too many signup attempts. Try again in about {retry} seconds."
-        )
-
-    if turnstile_enabled():
-        token = request.POST.get("cf-turnstile-response", "")
-        ok, err = verify_turnstile(token, client_ip(request))
-        if not ok:
-            raise ValidationError(err or "Captcha failed.")
-
-
-def validate_password_reset_request(request) -> None:
-    allowed, retry = check_and_hit(request, RATE_PASSWORD_RESET)
-    if not allowed:
-        raise ValidationError(
-            f"Too many password reset attempts. Try again in about {retry} seconds."
-        )

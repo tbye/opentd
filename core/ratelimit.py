@@ -1,8 +1,9 @@
 """
-Rate limiting (database-backed for multi-worker safety).
+Rate limiting for the editor APIs (database-backed, shared across workers).
 
-Authenticated requests are limited **per user**.
-Anonymous requests (signup, guest draft, password reset) use session + IP.
+Signup, password reset, and add-email use ``core.antispam`` instead.
+Authenticated requests are limited per user. Guest draft saves use session
+plus IP.
 """
 
 from __future__ import annotations
@@ -28,8 +29,6 @@ class RateSpec:
 # Restrictive defaults for an early public beta
 RATE_DRAFT_SAVE = RateSpec(limit=20, period_seconds=60, name="draft_save")
 RATE_DRAFT_GET = RateSpec(limit=60, period_seconds=60, name="draft_get")
-RATE_SIGNUP = RateSpec(limit=5, period_seconds=3600, name="signup")
-RATE_PASSWORD_RESET = RateSpec(limit=5, period_seconds=3600, name="password_reset")
 RATE_LOGIN = RateSpec(limit=20, period_seconds=900, name="login")
 RATE_STASH_SIGNUP = RateSpec(limit=10, period_seconds=3600, name="stash_signup")
 RATE_GAME_SAVE = RateSpec(limit=30, period_seconds=60, name="game_save")

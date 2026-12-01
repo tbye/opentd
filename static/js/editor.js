@@ -23,6 +23,7 @@
   if (!Array.isArray(doc.spawns)) doc.spawns = [];
   if (!Array.isArray(doc.exits)) doc.exits = [];
   if (!Array.isArray(doc.wave_types)) doc.wave_types = [];
+  if (!Array.isArray(doc.placed_towers)) doc.placed_towers = [];
 
   const SCOREBOARD_WIDGETS = [
     { id: "score", label: "Score", hint: "Points from defeated monsters" },
@@ -207,7 +208,7 @@
     status: document.getElementById("save-status"),
     width: document.getElementById("set-width"),
     height: document.getElementById("set-height"),
-    groundBuild: document.getElementById("set-ground-build"),
+    limitPads: document.getElementById("set-limit-pads"),
     lives: document.getElementById("set-lives"),
     gold: document.getElementById("set-gold"),
     chaosMode: document.getElementById("set-chaos-mode"),
@@ -376,6 +377,9 @@
     doc.grid = next;
     doc.settings.width = newW;
     doc.settings.height = newH;
+    doc.placed_towers = (doc.placed_towers || []).filter(
+      (t) => t.x >= 0 && t.y >= 0 && t.x < newW && t.y < newH
+    );
     prunePortalsOutsideGrid();
     renderGrid();
     renderPortals();
@@ -391,10 +395,38 @@
    * Stroke mode (drag) passes a fixed action so a path drag doesn't flip
    * every other cell.
    */
+  function placedTowerAt(x, y) {
+    return (doc.placed_towers || []).find((t) => t.x === x && t.y === y) || null;
+  }
+
+  function towerMark(towerId) {
+    const def = (doc.towers || []).find((t) => t.id === towerId);
+    const name = (def && def.name) || "T";
+    return name.slice(0, 1).toUpperCase();
+  }
+
+  function removePlacedTower(x, y) {
+    if (!Array.isArray(doc.placed_towers)) return false;
+    const before = doc.placed_towers.length;
+    doc.placed_towers = doc.placed_towers.filter((t) => !(t.x === x && t.y === y));
+    return doc.placed_towers.length !== before;
+  }
+
   function paintCell(x, y, action) {
     if (playtestLocked) return;
     if (y < 0 || x < 0 || y >= doc.grid.length || x >= doc.grid[0].length) return;
     const prev = doc.grid[y][x];
+
+    // Ground tool clears a built tower and leaves the cell as ground.
+    if (tool === "ground" && placedTowerAt(x, y) && action !== "erase") {
+      removePlacedTower(x, y);
+      if (prev === "spawn" || prev === "exit") removePortalAt(x, y);
+      doc.grid[y][x] = "ground";
+      updateCellDom(x, y);
+      renderPortals();
+      markDirty();
+      return;
+    }
 
     let mode = action;
     if (!mode) {
@@ -435,6 +467,9 @@
     }
 
     doc.grid[y][x] = tool;
+    if (tool === "spawn" || tool === "exit" || tool === "castle" || tool === "blocked") {
+      removePlacedTower(x, y);
+    }
 
     if (tool === "spawn") {
       const s = addSpawn(x, y);
@@ -470,10 +505,16 @@
     }
     const kind = doc.grid[y][x];
     cell.dataset.kind = kind;
-    const label = portalLabelAt(x, y, kind);
+    const placed = placedTowerAt(x, y);
+    const label = placed ? towerMark(placed.tower_id) : portalLabelAt(x, y, kind);
     cell.textContent = label;
-    cell.title =
-      kind === "spawn" || kind === "exit"
+    cell.classList.toggle("has-placed-tower", !!placed);
+    const built = placed
+      ? (doc.towers || []).find((t) => t.id === placed.tower_id)
+      : null;
+    cell.title = placed
+      ? `${(built && built.name) || "Tower"} (${x},${y})`
+      : kind === "spawn" || kind === "exit"
         ? `${kind} “${label}” (${x},${y})`
         : `${kind} (${x},${y})`;
     const isSel =
@@ -511,10 +552,16 @@
         cell.dataset.x = String(x);
         cell.dataset.y = String(y);
         cell.setAttribute("role", "gridcell");
-        const label = portalLabelAt(x, y, kind);
+        const placed = placedTowerAt(x, y);
+        const label = placed ? towerMark(placed.tower_id) : portalLabelAt(x, y, kind);
         cell.textContent = label;
-        cell.title =
-          kind === "spawn" || kind === "exit"
+        if (placed) cell.classList.add("has-placed-tower");
+        const built = placed
+          ? (doc.towers || []).find((t) => t.id === placed.tower_id)
+          : null;
+        cell.title = placed
+          ? `${(built && built.name) || "Tower"} (${x},${y})`
+          : kind === "spawn" || kind === "exit"
             ? `${kind} “${label}” (${x},${y})`
             : `${kind} (${x},${y})`;
         if (
@@ -748,7 +795,7 @@
           eraseTip;
       } else if (gt === "defend_the_castle") {
         els.terrainHint.textContent =
-          "Defend the Castle: paint Castle on any cells you want to defend. Monsters head for those cells. Walls and towers can stand in the way." +
+          "Defend the Castle: monsters stack up beside the castle and attack it. Survive every round, or the castle’s health hits zero." +
           eraseTip;
       } else {
         els.terrainHint.textContent =
@@ -756,7 +803,18 @@
           eraseTip;
       }
     }
+    const castleWrap = document.getElementById("castle-health-wrap");
+    if (castleWrap) castleWrap.classList.toggle("hidden", gt !== "defend_the_castle");
+    syncRoundDurationEnabled();
     updateCompleteness();
+  }
+
+  function syncRoundDurationEnabled() {
+    const on = !!(document.getElementById("set-rounds-overlap") || {}).checked;
+    const input = document.getElementById("set-round-duration");
+    const label = document.getElementById("round-duration-label");
+    if (input) input.disabled = !on;
+    if (label) label.classList.toggle("opacity-50", !on);
   }
 
   function renderPortals() {
@@ -1575,7 +1633,7 @@
       summary.innerHTML =
         CHEVRON_SVG +
         `<span class="entity-disclosure__name">${escapeHtml(m.name || "Monster")}</span>` +
-        `<span class="entity-disclosure__meta" data-role="monster-meta">${m.hp | 0} hp · ${m.reward | 0} pts</span>`;
+        `<span class="entity-disclosure__meta" data-role="monster-meta">${m.hp | 0} hp · ${m.castle_damage | 0} castle dmg</span>`;
       details.appendChild(summary);
 
       const body = document.createElement("div");
@@ -1589,6 +1647,8 @@
         fieldHtml("HP", "hp", m.hp ?? 1, "number", 1) +
         fieldHtml("Speed", "speed", m.speed ?? 1, "number", 0.1, 0.1) +
         fieldHtml("Score", "reward", m.reward ?? 0, "number", 0) +
+        fieldHtml("Castle damage", "castle_damage", m.castle_damage ?? 1, "number", 0) +
+        fieldHtml("Attack every (s)", "attack_interval", m.attack_interval ?? 1, "number", 0.2, 0.1) +
         `</div>` +
         `<label class="form-control w-full">` +
         `<span class="label-text text-[10px]">Description</span>` +
@@ -1667,6 +1727,10 @@
     else if (field === "speed") m.speed = parseFloat(inputEl.value) || 1;
     else if (field === "hp") m.hp = parseInt(inputEl.value, 10) || 1;
     else if (field === "reward") m.reward = parseInt(inputEl.value, 10) || 0;
+    else if (field === "castle_damage") m.castle_damage = parseInt(inputEl.value, 10) || 0;
+    else if (field === "attack_interval") {
+      m.attack_interval = parseFloat(inputEl.value) || 1;
+    }
 
     const root = els.monsterList.querySelector(
       `[data-monster-id="${CSS.escape(monsterId)}"]`
@@ -1675,7 +1739,7 @@
       const nameEl = root.querySelector(".entity-disclosure__name");
       const metaEl = root.querySelector('[data-role="monster-meta"]');
       if (nameEl) nameEl.textContent = m.name || "Monster";
-      if (metaEl) metaEl.textContent = `${m.hp | 0} hp · ${m.reward | 0} pts`;
+      if (metaEl) metaEl.textContent = `${m.hp | 0} hp · ${m.castle_damage | 0} castle dmg`;
     }
     markDirty();
   }
@@ -1690,7 +1754,19 @@
     if (els.title) els.title.value = doc.title || "";
     if (els.width) els.width.value = doc.settings.width;
     if (els.height) els.height.value = doc.settings.height;
-    if (els.groundBuild) els.groundBuild.checked = !!doc.settings.allow_ground_build;
+    if (els.limitPads) {
+      els.limitPads.checked =
+        typeof doc.settings.limit_towers_to_pads === "boolean"
+          ? doc.settings.limit_towers_to_pads
+          : !doc.settings.allow_ground_build;
+    }
+    const castleHealth = document.getElementById("set-castle-health");
+    const roundsOverlap = document.getElementById("set-rounds-overlap");
+    const roundDuration = document.getElementById("set-round-duration");
+    if (castleHealth) castleHealth.value = doc.settings.castle_health ?? 200;
+    if (roundsOverlap) roundsOverlap.checked = !!doc.settings.rounds_may_overlap;
+    if (roundDuration) roundDuration.value = doc.settings.round_duration_seconds ?? 20;
+    syncRoundDurationEnabled();
     if (els.lives) els.lives.value = doc.settings.starting_lives;
     if (els.gold) els.gold.value = doc.settings.starting_gold;
     const gameType = document.getElementById("set-game-type");
@@ -1706,7 +1782,22 @@
 
   function syncDocFromForm() {
     doc.title = (els.title.value || "Untitled game").trim().slice(0, 120);
-    doc.settings.allow_ground_build = !!els.groundBuild.checked;
+    const limitPads = !!(els.limitPads && els.limitPads.checked);
+    doc.settings.limit_towers_to_pads = limitPads;
+    doc.settings.allow_ground_build = !limitPads;
+    const castleHealth = document.getElementById("set-castle-health");
+    const roundsOverlap = document.getElementById("set-rounds-overlap");
+    const roundDuration = document.getElementById("set-round-duration");
+    if (castleHealth) {
+      doc.settings.castle_health = Math.max(1, parseInt(castleHealth.value, 10) || 200);
+    }
+    if (roundsOverlap) doc.settings.rounds_may_overlap = !!roundsOverlap.checked;
+    if (roundDuration) {
+      doc.settings.round_duration_seconds = Math.max(
+        1,
+        Math.min(600, parseInt(roundDuration.value, 10) || 20)
+      );
+    }
     doc.settings.starting_lives = parseInt(els.lives.value, 10) || 20;
     doc.settings.starting_gold = parseInt(els.gold.value, 10) || 0;
     doc.settings.game_type = readGameTypeFromForm();
@@ -2025,8 +2116,24 @@
   });
 
   els.title.addEventListener("input", markDirty);
-  els.groundBuild.addEventListener("change", () => {
-    doc.settings.allow_ground_build = !!els.groundBuild.checked;
+  els.limitPads?.addEventListener("change", () => {
+    const limit = !!els.limitPads.checked;
+    doc.settings.limit_towers_to_pads = limit;
+    doc.settings.allow_ground_build = !limit;
+    markDirty();
+  });
+  document.getElementById("set-castle-health")?.addEventListener("change", markDirty);
+  document.getElementById("set-rounds-overlap")?.addEventListener("change", () => {
+    doc.settings.rounds_may_overlap = !!document.getElementById("set-rounds-overlap").checked;
+    syncRoundDurationEnabled();
+    markDirty();
+  });
+  document.getElementById("set-round-duration")?.addEventListener("change", () => {
+    const input = document.getElementById("set-round-duration");
+    doc.settings.round_duration_seconds = Math.max(
+      1,
+      Math.min(600, parseInt(input.value, 10) || 20)
+    );
     markDirty();
   });
   els.lives.addEventListener("change", () => {
@@ -2050,7 +2157,7 @@
     markDirty();
   });
   // Ground-build and economy affect playability immediately.
-  els.groundBuild?.addEventListener("change", () => updatePlayButtonPlayability());
+  els.limitPads?.addEventListener("change", () => updatePlayButtonPlayability());
   els.lives?.addEventListener("change", () => updatePlayButtonPlayability());
   els.gold?.addEventListener("change", () => updatePlayButtonPlayability());
 
@@ -2165,6 +2272,8 @@
       hp: 20,
       speed: 1,
       reward: 10,
+      castle_damage: 1,
+      attack_interval: 1,
       description: "",
     };
     doc.monsters.push(m);
@@ -2346,6 +2455,7 @@
     if (!Array.isArray(doc.spawns)) doc.spawns = [];
     if (!Array.isArray(doc.exits)) doc.exits = [];
     if (!Array.isArray(doc.wave_types)) doc.wave_types = [];
+    if (!Array.isArray(doc.placed_towers)) doc.placed_towers = [];
     ensureScoreboard();
     (doc.towers || []).forEach(ensureTowerShape);
     ensureWaveTypes();

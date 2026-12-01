@@ -13,6 +13,16 @@ urlpatterns = [
         name="export_game",
     ),
     path("dashboard/import/", views.import_game, name="import_game"),
+    path(
+        "dashboard/game/<int:game_id>/delete/",
+        views.delete_game,
+        name="game_delete",
+    ),
+    path(
+        "dashboard/draft/<int:draft_id>/delete/",
+        views.delete_draft,
+        name="draft_delete",
+    ),
     path("editor/", views.editor, name="editor"),
     path("api/draft/", views.draft_api, name="draft_api"),
     path("api/stash-signup/", views.stash_and_signup, name="stash_and_signup"),

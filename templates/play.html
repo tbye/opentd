@@ -44,6 +44,7 @@
     .editor-cell[data-kind="spawn"]   { background: #ff9800; }
     .editor-cell[data-kind="exit"]    { background: #e53935; }
     .editor-cell[data-kind="castle"]  { background: #6a1b9a; }
+    .editor-cell.has-placed-tower { box-shadow: inset 0 0 0 3px #1b5e20; }
     .playtest-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
     .play-shell.is-playtesting .playtest-overlay { pointer-events: auto; cursor: crosshair; }
     .playtest-mob {
@@ -67,6 +68,11 @@
       background: #333; border-radius: 1px; overflow: hidden;
     }
     .playtest-tower__hp > i { display: block; height: 100%; background: #81c784; }
+    .playtest-castle-hp {
+      position: absolute; height: 5px; margin-top: -7px; background: #333;
+      border-radius: 2px; overflow: hidden; z-index: 7; pointer-events: none;
+    }
+    .playtest-castle-hp > i { display: block; height: 100%; background: #ce93d8; }
     .playtest-shot {
       position: absolute; border-radius: 50%; background: #ffeb3b;
       transform: translate(-50%, -50%); z-index: 6; pointer-events: none;
@@ -165,7 +171,7 @@
           <button type="button" class="btn btn-sm btn-ghost join-item playtest-speed" data-speed="2">2×</button>
           <button type="button" class="btn btn-sm btn-ghost join-item playtest-speed" data-speed="4">4×</button>
         </div>
-        <span class="playtest-bar__stat">❤ <strong id="pt-lives">—</strong></span>
+        <span class="playtest-bar__stat" id="pt-lives-stat" title="Lives remaining"><span id="pt-lives-icon">❤</span> <strong id="pt-lives">—</strong></span>
         <span class="playtest-bar__stat">🪙 <strong id="pt-gold">—</strong></span>
         <span class="playtest-bar__stat">Wave <strong id="pt-wave-num">0</strong></span>
         <span class="playtest-bar__stat">Mobs <strong id="pt-mobs">0</strong></span>
@@ -212,6 +218,12 @@
           cellDiv.textContent = portal ? portal.id : (kind === "spawn" ? "S" : "E");
         } else if (kind === "castle") {
           cellDiv.textContent = "C";
+        }
+        var placed = (doc.placed_towers || []).find(function (t) { return t.x === x && t.y === y; });
+        if (placed) {
+          var built = (doc.towers || []).find(function (t) { return t.id === placed.tower_id; });
+          cellDiv.classList.add("has-placed-tower");
+          cellDiv.textContent = built && built.name ? built.name.slice(0, 1) : "T";
         }
         gridEl.appendChild(cellDiv);
       }

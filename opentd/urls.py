@@ -7,7 +7,11 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
-from core.auth_views import RequestAwarePasswordResetView, RequestAwareSignupView
+from core.auth_views import (
+    RequestAwareEmailView,
+    RequestAwarePasswordResetView,
+    RequestAwareSignupView,
+)
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -18,6 +22,7 @@ urlpatterns = [
         RequestAwarePasswordResetView.as_view(),
         name="account_reset_password",
     ),
+    path("accounts/email/", RequestAwareEmailView.as_view(), name="account_email"),
     path("accounts/", include("allauth.urls")),
     path("docs/", include("opentd_docs.urls")),
     path("", include("core.urls")),

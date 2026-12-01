@@ -7,17 +7,20 @@ from allauth.account.models import EmailAddress
 from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
-from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
+from django.db.models import Q
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from .drafts import (
+    SESSION_DRAFT_ID,
     get_pending_for_request,
     load_editor_document,
     save_draft,
 )
+from .models import Game, PendingGame, SignupApplication
 from .export_format import build_export_payload, parse_import_payload
 from .forms import turnstile_context
 from .game_schema import (
@@ -34,7 +37,7 @@ from .limits import (
     limits_for_request,
     limits_to_dict,
 )
-from .models import Game, SignupApplication
+
 from .ratelimit import (
     RATE_DRAFT_GET,
     RATE_DRAFT_SAVE,
@@ -68,25 +71,77 @@ def home(request: HttpRequest) -> HttpResponse:
     )
 
 
+def _drafts_for_user(request: HttpRequest):
+    """Drafts this account or browser has started, newest first."""
+    session_key = request.session.session_key or ""
+    owned = Q(user=request.user)
+    if session_key:
+        owned |= Q(session_key=session_key)
+    return list(PendingGame.objects.filter(owned).order_by("-updated_at"))
+
+
+def _draft_visible(request: HttpRequest, draft_id: int) -> PendingGame | None:
+    session_key = request.session.session_key or ""
+    visible = Q(user=request.user)
+    if session_key:
+        visible |= Q(session_key=session_key)
+    return PendingGame.objects.filter(pk=draft_id).filter(visible).first()
+
+
 @login_required
 @require_GET
 def dashboard(request: HttpRequest) -> HttpResponse:
-    """Creator dashboard: cards for owned games + import."""
+    """Creator dashboard: every saved game and in-progress draft."""
     games = list(
         Game.objects.filter(owner=request.user)
         .select_related("owner")
         .order_by("-updated_at")
     )
+    drafts = _drafts_for_user(request)
+    items = [{"kind": "game", "obj": game, "updated": game.updated_at} for game in games]
+    items.extend(
+        {"kind": "draft", "obj": draft, "updated": draft.updated_at} for draft in drafts
+    )
+    items.sort(key=lambda item: item["updated"], reverse=True)
     limits = limits_for_request(request)
     return render(
         request,
         "dashboard.html",
         {
             "games": games,
+            "drafts": drafts,
+            "items": items,
             "limits": limits_to_dict(limits),
             "game_count": len(games),
+            "draft_count": len(drafts),
         },
     )
+
+
+@login_required
+@require_POST
+def delete_game(request: HttpRequest, game_id: int) -> HttpResponse:
+    """Delete one game owned by the signed-in developer."""
+    game = get_object_or_404(Game, pk=game_id, owner=request.user)
+    title = game.title
+    game.delete()
+    messages.success(request, f"Deleted “{title}”.")
+    return redirect("dashboard")
+
+
+@login_required
+@require_POST
+def delete_draft(request: HttpRequest, draft_id: int) -> HttpResponse:
+    """Delete an in-progress draft this user or browser started."""
+    draft = _draft_visible(request, draft_id)
+    if draft is None:
+        raise Http404("Draft not found.")
+    title = draft.title
+    if request.session.get(SESSION_DRAFT_ID) == draft.pk:
+        request.session.pop(SESSION_DRAFT_ID, None)
+    draft.delete()
+    messages.success(request, f"Deleted draft “{title}”.")
+    return redirect("dashboard")
 
 
 @require_GET
@@ -229,9 +284,31 @@ def editor(request: HttpRequest) -> HttpResponse:
     # New game (and a first visit with nothing to resume) asks for a type
     # before showing the map. An owned game or an existing draft skips that.
     wants_new = request.GET.get("new") == "1" and owned_game is None
-    show_game_picker = owned_game is None and (wants_new or pending is None)
+    opened_draft = None
+    draft_param = request.GET.get("draft")
+    if (
+        draft_param
+        and owned_game is None
+        and not wants_new
+        and request.user.is_authenticated
+    ):
+        try:
+            opened_draft = _draft_visible(request, int(draft_param))
+        except (TypeError, ValueError):
+            opened_draft = None
+        if opened_draft is not None:
+            request.session[SESSION_DRAFT_ID] = opened_draft.pk
+            request.session.modified = True
+            pending = opened_draft
+    show_game_picker = (
+        owned_game is None and opened_draft is None and (wants_new or pending is None)
+    )
     if owned_game is not None:
         document = load_editor_document(request, game_id=parsed_id)
+    elif opened_draft is not None:
+        document = normalize_game_document(
+            opened_draft.definition, limits=limits_for_request(request)
+        )
     elif show_game_picker:
         # Don't hydrate a previous draft under the picker. Choosing a type
         # replaces it; leaving without a choice leaves the draft untouched.

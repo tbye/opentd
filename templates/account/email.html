@@ -45,6 +45,7 @@
       <h2 class="font-semibold">{% trans "Add Email Address" %}</h2>
       <form method="post" action="{% url 'account_email' %}" class="space-y-4">
         {% csrf_token %}
+        {% include "includes/antispam_fields.html" %}
         <label class="form-control w-full">
           <span class="label-text">{% trans "Email" %}</span>
           <input type="email" name="email" required
@@ -53,6 +54,7 @@
             <span class="label-text-alt text-error">{{ error }}</span>
           {% endfor %}
         </label>
+        {% include "includes/turnstile_widget.html" with turnstile_action="add_email" %}
         <button type="submit" name="action_add" class="btn btn-primary btn-sm">{% trans "Add Email" %}</button>
       </form>
     </div>

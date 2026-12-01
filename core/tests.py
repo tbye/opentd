@@ -176,12 +176,29 @@ class GameSchemaTests(TestCase):
             if game_type == GAME_TYPE_MONSTER_MARCH:
                 walkable = {"path", "spawn", "exit"}
                 self.assertFalse(doc["settings"]["allow_ground_build"])
+                self.assertTrue(doc["settings"]["limit_towers_to_pads"])
                 self.assertTrue(
                     all(s["exit_mode"] == "specific" and s["exit_id"] for s in doc["spawns"])
                 )
             else:
                 walkable = None
                 self.assertTrue(doc["settings"]["allow_ground_build"])
+                self.assertFalse(doc["settings"]["limit_towers_to_pads"])
+            if game_type == GAME_TYPE_DEFEND_THE_CASTLE:
+                pad_cells = sum(
+                    cell == "tower" for row in doc["grid"] for cell in row
+                )
+                self.assertEqual(pad_cells, 0)
+                self.assertEqual(len(doc["placed_towers"]), 2)
+                self.assertEqual(
+                    {p["tower_id"] for p in doc["placed_towers"]},
+                    {"twr_archer", "twr_splinter"},
+                )
+                self.assertGreater(doc["settings"]["castle_health"], 0)
+                self.assertFalse(doc["settings"]["rounds_may_overlap"])
+                self.assertGreaterEqual(doc["settings"]["round_duration_seconds"], 1)
+                damages = {m["castle_damage"] for m in doc["monsters"]}
+                self.assertGreater(len(damages), 1)
             for spawn in doc["spawns"]:
                 self.assertTrue(
                     _reaches(
@@ -200,6 +217,7 @@ class GameSchemaTests(TestCase):
             self.assertEqual(len(blank["wave_types"]), 2)
             self.assertEqual(blank["spawns"], [])
             self.assertEqual(blank["exits"], [])
+            self.assertEqual(blank["placed_towers"], [])
             self.assertTrue(
                 all(cell == "ground" for row in blank["grid"] for cell in row)
             )
@@ -286,7 +304,10 @@ class DraftAndPromoteTests(TestCase):
         self.assertContains(r, 'data-tool="spawn"')
         self.assertContains(r, 'data-tool="exit"')
         self.assertContains(r, 'data-tool="castle"')
-        self.assertContains(r, "Paint that castle on any cells you want to defend")
+        self.assertContains(r, "Survive every wave, or the castle is destroyed")
+        self.assertContains(r, "Castle health")
+        self.assertContains(r, "Next round can start early")
+        self.assertContains(r, "Round length")
         self.assertNotContains(r, "castle in the center")
         self.assertContains(r, "paint-bar")
         self.assertContains(r, "paint-swatch")
@@ -415,3 +436,78 @@ class DraftAndPromoteTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.json()["ok"])
         self.assertTrue(PendingGame.objects.filter(title="Stash me").exists())
+
+
+class DashboardTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="dev", email="dev@opentd.test", password="TestPass123!"
+        )
+        self.other = User.objects.create_user(
+            username="other", email="other@opentd.test", password="TestPass123!"
+        )
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def _game(self, owner, title):
+        doc = default_game_document(title=title)
+        return Game.objects.create(owner=owner, title=title, definition=doc)
+
+    def test_dashboard_lists_saved_games_and_drafts(self):
+        saved = self._game(self.user, "Castle saved")
+        hidden = self._game(self.other, "Not mine")
+        draft = PendingGame.objects.create(
+            user=self.user,
+            title="March draft",
+            definition=default_game_document(title="March draft"),
+        )
+        r = self.client.get(reverse("dashboard"))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Castle saved")
+        self.assertContains(r, "March draft")
+        self.assertContains(r, "Draft")
+        self.assertNotContains(r, "Not mine")
+        self.assertContains(r, f"/editor/?game={saved.pk}")
+        self.assertContains(r, f"/editor/?draft={draft.pk}")
+        self.assertContains(r, "Delete “Castle saved”?")
+        self.assertContains(r, "Delete “March draft”?")
+        self.assertContains(r, "You cannot get it back.")
+
+    def test_delete_game_requires_post_and_ownership(self):
+        game = self._game(self.user, "Doomed")
+        get = self.client.get(reverse("game_delete", args=[game.pk]))
+        self.assertEqual(get.status_code, 405)
+        self.assertTrue(Game.objects.filter(pk=game.pk).exists())
+
+        other = self._game(self.other, "Theirs")
+        denied = self.client.post(reverse("game_delete", args=[other.pk]))
+        self.assertEqual(denied.status_code, 404)
+        self.assertTrue(Game.objects.filter(pk=other.pk).exists())
+
+        ok = self.client.post(reverse("game_delete", args=[game.pk]))
+        self.assertRedirects(ok, reverse("dashboard"))
+        self.assertFalse(Game.objects.filter(pk=game.pk).exists())
+
+    def test_delete_draft_and_edit_opens_it(self):
+        draft = PendingGame.objects.create(
+            user=self.user,
+            title="Keep editing",
+            definition=default_game_document(title="Keep editing"),
+        )
+        other = PendingGame.objects.create(
+            user=self.other,
+            title="Other draft",
+            definition=default_game_document(title="Other draft"),
+        )
+        edit = self.client.get(reverse("editor") + f"?draft={draft.pk}")
+        self.assertEqual(edit.status_code, 200)
+        self.assertContains(edit, "Keep editing")
+        self.assertNotContains(edit, 'id="game-type-picker"')
+
+        stolen = self.client.post(reverse("draft_delete", args=[other.pk]))
+        self.assertEqual(stolen.status_code, 404)
+        self.assertTrue(PendingGame.objects.filter(pk=other.pk).exists())
+
+        gone = self.client.post(reverse("draft_delete", args=[draft.pk]))
+        self.assertRedirects(gone, reverse("dashboard"))
+        self.assertFalse(PendingGame.objects.filter(pk=draft.pk).exists())
